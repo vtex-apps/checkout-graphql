@@ -10,7 +10,7 @@
 
 import { IOContext } from '@vtex/api'
 
-import { Checkout } from '../clients/checkout'
+import { Checkout, CheckoutNoCookies } from '../clients/checkout'
 
 jest.mock('@vtex/api')
 
@@ -21,8 +21,11 @@ describe('the checkout client', () => {
     http: Record<Verb, jest.Mock>
   }
 
-  const build = (context: Partial<CustomIOContext> = {}) => {
-    const client = new Checkout(({
+  const build = (
+    context: Partial<CustomIOContext> = {},
+    Client: typeof Checkout = Checkout
+  ) => {
+    const client = new Client(({
       segmentToken: 'segment-token',
       sessionToken: 'session-token',
       ...context,
@@ -126,6 +129,47 @@ describe('the checkout client', () => {
     authHeaderNames.forEach(name =>
       expect(headerNamesOf(options?.headers)).not.toContain(name)
     )
+  })
+
+  // `CheckoutNoCookies` recovers a broken cart (resolvers/orderForm.ts): it
+  // drops the cart cookies so Checkout starts a new orderForm, but the shopper
+  // is still logged in, so the token must still reach Checkout as the cookie.
+  it('keeps only the shopper token cookie when recovering a broken cart', async () => {
+    const { client, http } = build(
+      {
+        account: 'piononob2b',
+        storeUserAuthToken: 'store-token',
+        orderFormId: 'of-1',
+        ownerId: 'owner-1',
+        checkoutLocale: 'fr-CA',
+        vtexRCSessionIdv7: 'rc-session',
+        vtexRCMacIdv7: 'rc-mac',
+      },
+      CheckoutNoCookies
+    )
+
+    await client.orderFormRaw(undefined, true)
+
+    const { calls } = http.postRaw.mock
+    const config = calls[0][calls[0].length - 1]
+    const { options } = (client as unknown) as {
+      options?: { headers?: Record<string, string> }
+    }
+
+    expect(config.headers.Cookie).toContain(
+      'VtexIdclientAutCookie_piononob2b=store-token;'
+    )
+    ;[
+      'checkout.vtex.com',
+      'CheckoutOrderFormOwnership',
+      'CheckoutLocale',
+      'VtexRCSessionIdv7',
+      'VtexRCMacIdv7',
+    ].forEach(name => expect(config.headers.Cookie).not.toContain(name))
+    authHeaderNames.forEach(name => {
+      expect(headerNamesOf(config.headers)).not.toContain(name)
+      expect(headerNamesOf(options?.headers)).not.toContain(name)
+    })
   })
 
   it('omits the account cookie when the request holds no shopper token', async () => {
